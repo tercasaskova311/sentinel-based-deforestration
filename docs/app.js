@@ -51,17 +51,16 @@
     labels: true, zoneFill: true, validated: false,
     types: new Set(TYPE_KEYS),
     colorBy: hasTypes ? 'type' : 'year',   // 'type' | 'year'
-    bg: 'map',             // 'esri' | 'map' | <year> (Sentinel-2 composite)
-    color: 'true',         // Sentinel-2 rendering: 'true' | 'false'
-    polygons: true, outline: false,
-    compare: false, left: null, right: null, swipe: 0.5
+    polygons: true,
+    compare: true,          // the map is always a before / after swipe
+    left: 'a2020', right: 'a2024', swipe: 0.5
   };
 
   // ---------------- map ----------------
   const map = new maplibregl.Map({
     container: 'map',
     style: 'https://tiles.openfreemap.org/styles/positron',
-    center: [13.55, 48.98], zoom: 9.6, maxZoom: 17.5,
+    center: [13.55, 48.98], zoom: 9.6, maxZoom: 18.5,
     attributionControl: { compact: true }
   });
   window.sumavaMap = map;
@@ -69,7 +68,7 @@
 
   // second map for swipe-compare (imagery + outlines only), camera-synced with the main map
   const map2 = new maplibregl.Map({
-    container: 'map2', attributionControl: false, maxZoom: 17.5,
+    container: 'map2', attributionControl: false, maxZoom: 18.5,
     style: { version: 8, sources: {}, layers: [{ id: 'bg', type: 'background', paint: { 'background-color': '#f1efe9' } }] },
     center: [13.55, 48.98], zoom: 9.6
   });
@@ -85,24 +84,86 @@
   const map2Ready = new Promise(res => map2.on('load', res));
 
   // ---------------- imagery ----------------
-  const ESRI_TILES = 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
-  function imgSource(m, key) {           // key: 'esri' | '<color>_<year>'
+  // Sharp imagery = dated versions of Esri World Imagery (Esri Wayback). Over Šumava they carry:
+  //   15423 (2021-05)  Maxar 2010–2012, 50 cm
+  //   16245 (2022-04)  Maxar 2018–2020 everywhere, 20–50 cm   ← consistent "before"
+  //   22869 (2026-03)  Maxar 2018–2023 patchwork (parts refreshed in 2022–23)
+  //   3692  (2026-11)  ČÚZK aerial orthophoto, 27 Apr 2024, 11 cm
+  // The year shown on the map is read from Esri's metadata at the map centre, so it is always true.
+  const AERIAL = {
+    a2011: { label: '2011', release: 15423, meta: 'World_Imagery_Metadata_2021_r07', maxzoom: 19, src: 'Maxar' },
+    a2020: { label: '2020', release: 16245, meta: 'World_Imagery_Metadata_2022_r05', maxzoom: 19, src: 'Maxar' },
+    a2023: { label: '2023', release: 22869, meta: 'World_Imagery_Metadata_2026_r03', maxzoom: 19, src: 'Maxar' },
+    a2024: { label: '2024', release: 3692,  meta: 'World_Imagery_Metadata_2026_r11', maxzoom: 20, src: 'ČÚZK' }
+  };
+  const WAYBACK = 'https://wayback.maptiles.arcgis.com/arcgis/rest/services/World_Imagery/WMTS/1.0.0/default028mm/MapServer/tile';
+  // every image a side can show: aerial versions, then Sentinel-2 composites that were exported
+  function imgOptions() {
+    const o = Object.entries(AERIAL).map(([k, a]) => [k, a.label]);
+    ['true', 'false'].forEach(c => IMG_YEARS.filter(y => hasImg(c, y)).forEach(y =>
+      o.push([`s2_${c}_${y}`, `Sentinel-2 ${y}${c === 'false' ? ', false colour' : ''}`])));
+    return o;
+  }
+  function imgSource(m, key) {
     const id = `img-${key}`;
     if (!m.getSource(id)) {
-      m.addSource(id, key === 'esri'
-        ? { type: 'raster', tiles: [ESRI_TILES], tileSize: 256, maxzoom: 19, attribution: 'Imagery © Esri, Maxar, Earthstar Geographics' }
-        : { type: 'raster', url: 'pmtiles://' + new URL(`imagery/${key}.pmtiles`, location.href).href, tileSize: 256,
+      const a = AERIAL[key];
+      m.addSource(id, a
+        ? { type: 'raster', tiles: [`${WAYBACK}/${a.release}/{z}/{y}/{x}`], tileSize: 256, maxzoom: a.maxzoom,
+            attribution: `Imagery © Esri World Imagery Wayback, ${a.src}` }
+        : { type: 'raster', url: 'pmtiles://' + new URL(`imagery/${key.slice(3)}.pmtiles`, location.href).href, tileSize: 256,
             attribution: 'Contains modified Copernicus Sentinel-2 data' });
     }
     return id;
   }
-  function setImagery(m, choice, beforeId) {  // choice: 'esri' | 'map' | year
+  function setImagery(m, key, beforeId) {
     if (m.getLayer('img')) m.removeLayer('img');
-    if (choice === 'map') return;
-    const key = choice === 'esri' ? 'esri' : `${state.color}_${choice}`;
-    const paint = key === 'esri' ? { 'raster-saturation': -0.25, 'raster-brightness-max': 0.85 } : { 'raster-fade-duration': 0 };
-    m.addLayer({ id: 'img', type: 'raster', source: imgSource(m, key), paint }, beforeId);
+    m.addLayer({ id: 'img', type: 'raster', source: imgSource(m, key), paint: { 'raster-fade-duration': 0 } }, beforeId);
   }
+
+  // real capture date of the aerial image at the map centre (Esri imagery metadata)
+  const dateCache = new Map();
+  async function captureDate(key, lng, lat) {
+    const a = AERIAL[key];
+    if (!a) return { text: 'summer median, 10 m pixels', year: null };
+    const ck = `${key}|${lng.toFixed(2)}|${lat.toFixed(2)}`;
+    if (dateCache.has(ck)) return dateCache.get(ck);
+    let out = { text: '', year: null };
+    for (const layer of [2, 3, 4, 5, 6]) {     // 7.5 cm … 1.2 m resolution layers
+      const u = `https://metadata.maptiles.arcgis.com/arcgis/rest/services/${a.meta}/MapServer/${layer}/query` +
+        `?geometry=${lng},${lat}&geometryType=esriGeometryPoint&inSR=4326&outFields=SRC_DATE2,SRC_RES&returnGeometry=false&f=json`;
+      try {
+        const f = (await fetch(u).then(r => r.json())).features;
+        if (f && f.length) {
+          const { SRC_DATE2: d, SRC_RES: res } = f[0].attributes;
+          const date = new Date(d).toLocaleDateString('en-GB', { month: 'short', year: 'numeric', timeZone: 'UTC' });
+          out = { text: `${date} · ${res < 0.2 ? fmt(res * 100) + ' cm' : fmt(res, 1) + ' m'} · ${a.src}`,
+                  year: new Date(d).getUTCFullYear() };
+          break;
+        }
+      } catch (e) { break; }
+    }
+    dateCache.set(ck, out);
+    return out;
+  }
+  let dateTimer;
+  function updateDates() {
+    clearTimeout(dateTimer);
+    dateTimer = setTimeout(async () => {
+      const c = map.getCenter();
+      for (const side of ['left', 'right']) {
+        const key = state[side];
+        const d = await captureDate(key, c.lng, c.lat);
+        if (state[side] !== key) continue;
+        $(`date-${side}`).textContent = d.text;
+        // the big label shows the real capture year here, not the nominal one
+        const opt = $(`sel-${side}`).selectedOptions[0];
+        if (opt && AERIAL[key]) opt.textContent = d.year ? String(d.year) : AERIAL[key].label;
+      }
+    }, 250);
+  }
+  map.on('moveend', updateDates);
+
   map.addControl(new maplibregl.NavigationControl({ visualizePitch: false }), 'top-right');
   map.addControl(new maplibregl.ScaleControl({ unit: 'metric' }), 'bottom-right');
 
@@ -123,7 +184,8 @@
     map.addLayer({ id: 'dist-line', type: 'line', source: 'dist',
       paint: { 'line-color': '#ffffff', 'line-width': ['interpolate', ['linear'], ['zoom'], 10, 0.3, 14, 1], 'line-opacity': 0.7 } });
     map.addLayer({ id: 'dist-hover', type: 'line', source: 'dist',
-      paint: { 'line-color': '#ffffff', 'line-width': ['case', ['boolean', ['feature-state', 'hover'], false], 2.6, 0] } });
+      paint: { 'line-color': '#ffffff', 'line-width': ['case', ['boolean', ['feature-state', 'sel'], false], 3,
+        ['boolean', ['feature-state', 'hover'], false], 2.2, 0] } });
 
     // Labels live in their own point source: a missing glyph can then never break polygon tiles.
     // Use a font the basemap style really ships (prefer a bold face).
@@ -174,19 +236,20 @@
   let shownImg = null, shownImg2 = null;
 
   async function applyCompare() {
-    document.body.classList.toggle('compare', state.compare);
+    document.body.classList.add('compare');
     placeSwipe();
-    if (!state.compare) return;
     await map2Ready;
     if (!map2.getSource('zones')) {
       map2.addSource('zones', { type: 'geojson', data: 'data/zones.geojson' });
       map2.addSource('dist', { type: 'geojson', data: dist, promoteId: 'id' });
       const zoneColor = ['match', ['get', 'zone'], 'A', ZONE_COLORS.A, 'B', ZONE_COLORS.B, 'C', ZONE_COLORS.C, ZONE_COLORS.D];
       map2.addLayer({ id: 'zones-line', type: 'line', source: 'zones',
-        paint: { 'line-color': zoneColor, 'line-width': ['interpolate', ['linear'], ['zoom'], 9, 1, 14, 2.2], 'line-opacity': 0.9 } });
+        paint: { 'line-color': zoneColor, 'line-width': ['interpolate', ['linear'], ['zoom'], 9, 0.8, 14, 1.6], 'line-opacity': 0.8 } });
       map2.addLayer({ id: 'dist-hit', type: 'fill', source: 'dist', paint: { 'fill-opacity': 0 } });
       map2.addLayer({ id: 'dist-line', type: 'line', source: 'dist',
-        paint: { 'line-color': ACCENT, 'line-width': ['interpolate', ['linear'], ['zoom'], 10, 1, 14, 2.2] } });
+        paint: { 'line-color': ACCENT, 'line-width': ['interpolate', ['linear'], ['zoom'], 10, 1, 14, 2] } });
+      map2.addLayer({ id: 'dist-sel', type: 'line', source: 'dist', filter: ['==', ['get', 'id'], selected || ''],
+        paint: { 'line-color': '#ffffff', 'line-width': 3 } });
       map2.on('click', 'dist-hit', e => {
         const f = features.find(x => x.properties.id === e.features[0].properties.id);
         openPopup(f, e.lngLat, map2);
@@ -195,8 +258,7 @@
       map2.on('mouseleave', 'dist-hit', () => { map2.getCanvas().style.cursor = ''; });
       map2.jumpTo({ center: map.getCenter(), zoom: map.getZoom() });
     }
-    const key = `${state.right}|${state.color}`;
-    if (key !== shownImg2) { setImagery(map2, state.right, 'zones-line'); shownImg2 = key; }
+    if (state.right !== shownImg2) { setImagery(map2, state.right, 'zones-line'); shownImg2 = state.right; }
     map2.setLayoutProperty('dist-line', 'visibility', state.polygons ? 'visible' : 'none');
     ['dist-line', 'dist-hit'].forEach(l => map2.setFilter(l, distFilter()));
     map2.setFilter('zones-line', ['in', ['get', 'zone'], ['literal', [...state.zones]]]);
@@ -229,10 +291,8 @@
     map.setLayoutProperty('zones-fill', 'visibility', state.zoneFill ? 'visible' : 'none');
     ['dist-label', 'dist-label-big'].forEach(l => map.setLayoutProperty(l, 'visibility', state.labels ? 'visible' : 'none'));
 
-    const leftImg = state.compare ? state.left : state.bg;
-    const key = `${leftImg}|${state.color}`;
-    if (key !== shownImg) { setImagery(map, leftImg, baseLabel || 'zones-fill'); shownImg = key; }
-    const sat = leftImg !== 'map';
+    if (state.left !== shownImg) { setImagery(map, state.left, baseLabel || 'zones-fill'); shownImg = state.left; }
+    const sat = true;
     map.setPaintProperty('zones-fill', 'fill-opacity', sat ? 0.08 : 0.12);
     ['dist-label', 'dist-label-big'].forEach(l => {
       map.setPaintProperty(l, 'text-color', sat ? '#ffffff' : '#22211f');
@@ -241,8 +301,8 @@
     map.setPaintProperty('zone-label', 'text-color', sat ? '#f1efe9' : '#5c5a55');
     map.setPaintProperty('zone-label', 'text-halo-color', sat ? 'rgba(20,20,18,.7)' : 'rgba(250,249,246,.85)');
 
-    // polygons: on/off, filled or outline only (outline is forced while comparing)
-    const outline = state.outline || state.compare;
+    // patches are drawn as outlines so the imagery underneath stays visible
+    const outline = true;
     const vis = state.polygons ? 'visible' : 'none';
     ['dist-fill', 'dist-line', 'dist-hover'].forEach(l => map.setLayoutProperty(l, 'visibility', vis));
     if (!state.polygons) ['dist-label', 'dist-label-big'].forEach(l => map.setLayoutProperty(l, 'visibility', 'none'));
@@ -255,6 +315,7 @@
       : ['interpolate', ['linear'], ['zoom'], 10, 0.3, 14, 1]);
 
     applyCompare();
+    updateDates();
     renderPanel();
     history.replaceState(null, '', `#year=${state.year}`);
   }
@@ -467,8 +528,16 @@
   const centroid = f => bbox(f).getCenter();
   function zoomTo(f) { map.fitBounds(bbox(f), { padding: 120, maxZoom: 15.5, duration: 900 }); }
 
-  // ---------------- popup ----------------
-  let popup;
+  // ---------------- patch details ----------------
+  let selected = null;
+  function selectPatch(id) {
+    if (selected) map.setFeatureState({ source: 'dist', id: selected }, { sel: false });
+    selected = id;
+    if (id) map.setFeatureState({ source: 'dist', id }, { sel: true });
+    if (map2.getLayer('dist-sel')) map2.setFilter('dist-sel', ['==', ['get', 'id'], id || '']);
+  }
+  function closeDetails() { $('details').hidden = true; selectPatch(null); }
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') closeDetails(); });
   // diverging bar: −1 = dry wood (left) … +1 = clear-cut (right)
   function voteBar(v) {
     if (v == null) return '<span class="na">no data</span>';
@@ -513,8 +582,11 @@
     const typeBadge = `<i style="background:${info.color}"></i>${info.name}${p.salvage === 1 ? ' (salvage)' : ''}`;
     const html = `<div class="pp"><h3>${fmt(p.area_ha, 1)} ha · ${p.year}</h3><div class="sub">${hasTypes ? typeBadge : 'Forest disturbance'} · ${p.id}</div>
       ${evidence}<dl>${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl></div>`;
-    popup?.remove();
-    popup = new maplibregl.Popup({ maxWidth: '320px', offset: 6, focusAfterOpen: false }).setLngLat(lngLat).setHTML(html).addTo(m);
+    // a card above both halves of the swipe (a map popup would be hidden under the other image)
+    $('details').innerHTML = `<button class="close" aria-label="Close">×</button>${html}`;
+    $('details').hidden = false;
+    $('details').querySelector('.close').onclick = closeDetails;
+    selectPatch(p.id);
   }
 
   // ---------------- interactions ----------------
@@ -540,70 +612,22 @@
     });
   }
 
-  // ---------------- imagery toolbar & compare ----------------
-  // background dropdown: light map, Esri satellite, or a Sentinel-2 summer composite
-  function bgSelect(sel, current, withMap, onchange) {
-    const opts = [...(withMap ? [['map', 'Map']] : []), ['esri', 'Satellite'],
-      ...IMG_YEARS.map(y => [y, `Sentinel-2 ${y}`, !hasImg(state.color, y)])];
-    sel.innerHTML = opts.map(([v, l, off]) =>
-      `<option value="${v}" ${String(v) === String(current) ? 'selected' : ''} ${off ? 'disabled' : ''}>${l}</option>`).join('');
-    sel.onchange = () => { const v = sel.value; onchange(/^\d+$/.test(v) ? +v : v); };
-  }
+  // ---------------- toolbar & compare sides ----------------
   function renderToolbar() {
-    $('bg-select').style.display = state.compare ? 'none' : '';
-    bgSelect($('bg-select'), state.bg, true, v => { state.bg = v; applyState(); });
-
-    const usesS2 = state.compare ? [state.left, state.right].some(v => typeof v === 'number') : typeof state.bg === 'number';
-    $('tb-color').style.display = usesS2 && imgYears('false').length ? '' : 'none';
-    $('b-false').checked = state.color === 'false';
-    $('tb-bg').style.display = state.compare && !usesS2 ? 'none' : '';
-
     $('b-poly').classList.toggle('on', state.polygons);
     $('b-poly').setAttribute('aria-pressed', String(state.polygons));
-    $('b-outline').classList.toggle('on', state.outline);
-    $('b-outline').setAttribute('aria-pressed', String(state.outline));
-    $('b-outline').disabled = state.compare;
-    $('b-compare').classList.toggle('on', state.compare);
-    $('b-compare').setAttribute('aria-pressed', String(state.compare));
-
     ['left', 'right'].forEach(side => {
-      const el = $(`tag-${side}`);
-      let sel = el.querySelector('select');
-      if (!sel) { sel = document.createElement('select'); sel.setAttribute('aria-label', `${side} image`); el.appendChild(sel); }
-      bgSelect(sel, state[side], false, v => { state[side] = v; applyState(); });
+      const sel = $(`sel-${side}`);
+      sel.innerHTML = imgOptions().map(([v, l]) => `<option value="${v}" ${v === state[side] ? 'selected' : ''}>${l}</option>`).join('');
+      sel.onchange = () => { state[side] = sel.value; applyState(); };
     });
   }
 
-  function toggleCompare() {
-    state.compare = !state.compare;
-    if (state.compare) {
-      const avail = imgYears(state.color);
-      const y = typeof state.year === 'number' ? state.year : avail.at(-1);
-      // default: the year before the detection year on the left, the detection year on the right
-      state.right = avail.includes(y) ? y : (avail.at(-1) ?? 'esri');
-      state.left = avail.includes(y - 1) ? y - 1 : (state.right === 'esri' ? 'esri' : 'esri');
-      if (state.left === state.right && avail.length > 1) state.left = avail[avail.indexOf(state.right) - 1] ?? avail[1];
-    }
-    popup?.remove();
-    applyState();
-  }
-
   $('b-poly').onclick = () => { state.polygons = !state.polygons; applyState(); };
-  $('b-outline').onclick = () => { state.outline = !state.outline; applyState(); };
-  $('b-compare').onclick = toggleCompare;
-  $('b-false').onchange = e => {
-    state.color = e.target.checked ? 'false' : 'true';
-    // keep the chosen years only if they exist in the new rendering
-    if (typeof state.bg === 'number' && !hasImg(state.color, state.bg)) state.bg = 'esri';
-    ['left', 'right'].forEach(s => { if (typeof state[s] === 'number' && !hasImg(state.color, state[s])) state[s] = 'esri'; });
-    applyState();
-  };
   document.addEventListener('keydown', e => {
     if (e.target.matches('input, textarea') || e.metaKey || e.ctrlKey || e.altKey) return;
     const k = e.key.toLowerCase();
     if (k === 'p') $('b-poly').click();
-    else if (k === 'o' && !state.compare) $('b-outline').click();
-    else if (k === 'c') $('b-compare').click();
   });
 
   // swipe handle (mouse, touch, keyboard)
