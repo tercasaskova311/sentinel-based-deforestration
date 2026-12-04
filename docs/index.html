@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Šumava Forest Disturbance</title>
-<meta name="description" content="Interactive map of forest disturbance polygons in Šumava National Park detected from Sentinel-2 with a harmonic-regression baseline, by year and NP zone.">
+<meta name="description" content="Interactive map of forest disturbance in Šumava National Park from Sentinel-2 and Sentinel-1, split into clear-cuts and dry standing wood (bark-beetle dieback), by year and NP zone.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
 <link href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" rel="stylesheet">
@@ -92,6 +92,17 @@ section{border-top:1px solid var(--line);padding-top:16px}
 .zone-row .zv{font-variant-numeric:tabular-nums;color:var(--ink-2);text-align:right;font-size:13px}
 .zbar{height:4px;border-radius:2px;background:var(--line);margin-top:4px;overflow:hidden}
 .zbar i{display:block;height:100%;background:var(--c)}
+.zbar.split{display:flex}
+.zbar.split i{flex:none}
+
+/* disturbance type */
+.typebar{display:flex;height:10px;border-radius:5px;overflow:hidden;background:var(--line);margin-bottom:6px}
+.typebar i{display:block;height:100%}
+#types .zone-row{align-items:start}
+#types .zone-row .zv{line-height:1.25}
+.tdot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:7px;vertical-align:0}
+.seg.small{margin-top:10px}
+.seg.small span{font-size:11px;color:var(--ink-3);align-self:center;padding:0 8px;letter-spacing:.06em;text-transform:uppercase}
 
 /* toggles */
 .toggles{display:flex;flex-direction:column;gap:8px}
@@ -131,6 +142,15 @@ footer a{color:var(--ink-2)}
 .pp dl{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;margin:0}
 .pp dt{color:var(--ink-3)} .pp dd{margin:0;text-align:right;font-variant-numeric:tabular-nums}
 .badge{display:inline-block;padding:1px 7px;border-radius:999px;font-size:11px;font-weight:600}
+.pp .ev{background:var(--panel-2);border-radius:8px;padding:8px 10px;margin:0 0 10px}
+.pp .ev dl{grid-template-columns:auto 1fr;align-items:center}
+.pp .ev-h{display:flex;justify-content:space-between;font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:var(--ink-3);margin:0 0 4px 118px}
+.pp .ev-h span:first-child{color:#c97b2e} .pp .ev-h span:last-child{color:#ff3d8b}
+.pp .ev p{margin:6px 0 0;font-size:11px;color:var(--ink-3)}
+.vote{position:relative;display:block;height:8px;border-radius:4px;background:var(--line);min-width:120px}
+.vote::after{content:"";position:absolute;left:50%;top:-2px;bottom:-2px;width:1px;background:var(--ink-3)}
+.vote i{position:absolute;top:0;bottom:0;border-radius:4px}
+.pp .na{color:var(--ink-3);font-size:12px}
 .badge.ok{background:#2f9e7d;color:#06140f} .badge.fa{background:#5b3a3a;color:#f3caca} .badge.na{background:var(--line);color:var(--ink-2)}
 
 .empty{color:var(--ink-3);font-size:13px}
@@ -152,15 +172,19 @@ footer a{color:var(--ink-2)}
 <body>
 <aside>
   <header>
-    <div class="kicker">Sentinel-2 · Harmonic regression · No ML</div>
-    <h1>Forest disturbance in Šumava National Park</h1>
-    <p class="lede">Polygons of forest loss detected each year from the Sentinel-2 NBR time series, drawn over the park's management zones.</p>
+    <div class="kicker">Sentinel-2 + Sentinel-1 · Harmonic regression · No ML</div>
+    <h1>Clear-cuts and dry wood in Šumava National Park</h1>
+    <p class="lede">Forest loss detected each year from the Sentinel-2 time series, split into <b style="color:#ff3d8b">clear-cuts</b> and <b style="color:#c97b2e">dry standing wood</b> (bark-beetle dieback), drawn over the park's management zones.</p>
   </header>
 
   <section>
     <h2>Year</h2>
     <div class="years" id="years"></div>
     <div class="chart" id="chart"></div>
+    <div class="seg small" id="colorby" style="display:none"><span>Colour map by</span>
+      <button data-v="type" aria-pressed="true">Type</button>
+      <button data-v="year" aria-pressed="false">Year</button>
+    </div>
   </section>
 
   <section>
@@ -169,10 +193,17 @@ footer a{color:var(--ink-2)}
     <p class="note" id="stats-note"></p>
   </section>
 
+  <section id="types-section" style="display:none">
+    <h2>Clear-cut or dry wood?</h2>
+    <div class="typebar" id="typebar"></div>
+    <div id="types"></div>
+    <p class="note">Untick a type to hide it. Each patch is scored on four signals: brightness (bare soil vs. shaded dead crowns), whether it dried out before browning, how abrupt the loss was, and Sentinel-1 radar (a cut removes canopy volume, dead trees keep it). Click a patch to see its evidence.</p>
+  </section>
+
   <section>
     <h2>Disturbance by NP zone</h2>
     <div id="zones"></div>
-    <p class="note">Untick a zone to hide it and its patches. Hectares count the part of each patch inside the zone. Logging is not allowed in zone A, so loss there is natural (bark beetle, wind).</p>
+    <p class="note">Untick a zone to hide it and its patches. Hectares count the part of each patch inside the zone. Logging is not allowed in zone A, so loss there should be almost all dry wood or windthrow: a built-in check of the type split.</p>
   </section>
 
   <section>
@@ -180,8 +211,7 @@ footer a{color:var(--ink-2)}
     <div class="toggles">
       <label class="toggle">Area labels <span class="switch"><input type="checkbox" id="t-labels" checked><span></span></span></label>
       <label class="toggle">Zone fill <span class="switch"><input type="checkbox" id="t-zonefill" checked><span></span></span></label>
-      <p class="note" style="margin:0 0 4px">Check a patch by eye: switch polygons off (<b>P</b>), pick a Sentinel-2 year in the bar above the map, or press <b>Compare</b> (<b>C</b>) to swipe between the year before and the year of detection. In <b>false colour</b> a fresh clear-cut is bright magenta; dead standing spruce stays dull brown-green.</p>
-      <label class="toggle" title="Hide polygons whose Sentinel-1 radar signal shows the canopy structure is still there">Clear-cuts only (radar check) <span class="switch"><input type="checkbox" id="t-clearcut" checked><span></span></span></label>
+      <p class="note" style="margin:0 0 4px">Check a patch by eye: switch polygons off (<b>P</b>), pick a Sentinel-2 year in the bar above the map, or press <b>Compare</b> (<b>C</b>) to swipe between the year before and the year of detection. In <b>false colour</b> a fresh clear-cut is bright magenta; dry standing spruce stays dull brown-grey with shadow texture.</p>
       <label class="toggle">Validated patches only <span class="switch"><input type="checkbox" id="t-validated"><span></span></span></label>
     </div>
   </section>
@@ -194,7 +224,8 @@ footer a{color:var(--ink-2)}
   <section class="method">
     <h2>Method</h2>
     <p>For every year, a harmonic regression (trend + annual and semi-annual terms) is fitted to the Sentinel-2 NBR of the three preceding years. Scenes in the April–November season whose residual drops below −2.5 σ are flagged; a pixel becomes an alert when flagged in at least two scenes, lies in core forest (ESA WorldCover + NDVI&nbsp;&gt;&nbsp;0.5) and was not already declining.</p>
-    <p>Alerts are grouped into 8-connected patches of at least 0.3 ha, vectorised in Earth Engine and split by NP zone. Pixels alerted in an earlier year are not reported again.</p>
+    <p>Alerts are grouped into 8-connected patches of at least 0.3 ha, vectorised in Earth Engine and split by NP zone. Pixels alerted in an earlier year are not reported again, except a dry stand that is later cut (salvage logging).</p>
+    <p><b>Clear-cut vs. dry wood.</b> Each alert pixel gets three Sentinel-2 votes between −1 (dry wood) and +1 (clear-cut): the rise in red reflectance (bare soil and slash are bright, standing dead crowns still cast shadow), NDVI loss minus NDMI loss (beetle-killed spruce dries out before it browns, a cut loses both at once) and abruptness (a cut reaches its full depth in the first alert scene, dieback deepens over the season). The patch average is combined with a Sentinel-1 vote from the VH backscatter change against the surrounding forest. Scores within ±0.2 are shown as mixed.</p>
     <p><a href="https://github.com/tercasaskova311/sentinel-2-based-prediction">Code and full analysis on GitHub →</a></p>
   </section>
 

@@ -16,9 +16,20 @@
 //   • forest mask is year-specific: WorldCover trees AND summer NDVI > 0.5
 //     in the year before Y, so a stand cut in 2020 can still be detected in 2020
 //   • optional: pixels already alerted in an earlier year are not re-reported
-// and one addition aimed at clear-cuts only:
-//   • every polygon gets a Sentinel-1 radar check (dvh_rel, clearcut = 0/1),
-//     because clear-cuts lose canopy structure while beetle-killed stands keep it
+// and a disturbance-TYPE step that separates clear-cuts from dry wood
+// (standing dieback, mostly bark beetle) — see section 5b:
+//   • per pixel, three Sentinel-2 evidence lines, each a vote in [-1 dieback … +1 clear-cut]:
+//       brightness  ΔRed: bare soil / slash is bright, standing dead crowns still cast shadow
+//       moisture    ΔNDVI − ΔNDMI: dying spruce dries out (NDMI) before it browns (NDVI);
+//                   a clear-cut loses both at once
+//       abruptness  z of first alert / deepest z: a cut is complete in one scene,
+//                   dieback deepens over the season
+//   • per polygon, a Sentinel-1 radar vote (dvh_rel): a cut removes canopy volume → VH drops;
+//     dead standing trees keep their structure
+//   • the final class (clearcut / dieback / mixed) is computed in scripts/build_site_data.py
+//     from the exported evidence, so thresholds can be tuned without re-running GEE
+//   • a stand alerted as dieback in an earlier year CAN be reported again when it is
+//     cut later (salvage logging) — it is tagged with prior_dieback
 // =============================================================================
 
 var YEARS        = [2020, 2021, 2022, 2023, 2024, 2025];
@@ -34,8 +45,8 @@ var CONFIG = {
   minScenes:        2,       // persistence: flagged in ≥ N scenes
   minPatchPx:       30,      // 30 px × 100 m² = 0.3 ha minimum polygon
   maxCloudPct:      50,
-  excludePriorAlerts: true,  // don't re-report pixels alerted in an earlier year
-  clearcutCheck:    true,    // add Sentinel-1 ΔVH per polygon + clearcut flag (see S1 below)
+  excludePriorAlerts: true,  // don't re-report pixels alerted earlier (except dieback → later cut)
+  clearcutCheck:    true,    // add Sentinel-1 ΔVH per polygon (radar evidence, see S1 below)
   exportScale:      10,
   exportCRS:        'EPSG:32633',
   exportFolder:     'GEE_Sumava'
@@ -62,10 +73,6 @@ function maskClouds(img) {
   var bad = scl.eq(3).or(scl.eq(8)).or(scl.eq(9)).or(scl.eq(10)).or(scl.eq(11));
   return img.updateMask(bad.not());
 }
-function addNBR(img) {
-  var nbr = img.normalizedDifference(['B8', 'B12']).rename('NBR');
-  return nbr.copyProperties(img, ['system:time_start', 'system:index']);
-}
 function s2(start, end) {
   return ee.ImageCollection('COPERNICUS/S2_SR_HARMONIZED')
     .filterBounds(aoi)
@@ -78,17 +85,28 @@ function s2(start, end) {
 // -----------------------------------------------------------------------------
 // 3. Year-specific forest mask
 // -----------------------------------------------------------------------------
+// spectral indices used by the type step (B8 for NIR keeps everything at 10/20 m)
+function addIdx(img) {
+  return img.normalizedDifference(['B8', 'B12']).rename('NBR')
+    .addBands(img.normalizedDifference(['B8', 'B4']).rename('NDVI'))
+    .addBands(img.normalizedDifference(['B8', 'B11']).rename('NDMI'))
+    .addBands(img.select('B4').rename('RED'))
+    .copyProperties(img, ['system:time_start', 'system:index']);
+}
+
+// summer (Jun–Aug) median of the year before detection: forest mask + "before" spectrum
+function preSummer(year) {
+  var prev = year - 1;
+  return s2(prev + '-06-01', prev + '-09-01').map(addIdx).median();
+}
+
 function forestMask(year) {
   // WorldCover v100 (2020) for early years, v200 (2021) afterwards
   var wc = year <= 2021
     ? ee.ImageCollection('ESA/WorldCover/v100').first()
     : ee.ImageCollection('ESA/WorldCover/v200').first();
-  var prev = year - 1;
-  var ndvi = s2(prev + '-06-01', prev + '-09-01')
-    .map(function(img) { return img.normalizedDifference(['B8', 'B4']).rename('NDVI'); })
-    .median();
   return wc.select('Map').eq(10)
-    .and(ndvi.gt(0.5))
+    .and(preSummer(year).select('NDVI').gt(0.5))
     .focalMin({radius: 1, kernelType: 'square', units: 'pixels'})
     .rename('forest').selfMask().clip(aoi);
 }
@@ -113,6 +131,23 @@ function harmonicBands(img, refDate) {
 }
 
 // -----------------------------------------------------------------------------
+// 4b. Clear-cut vs dry wood: pixel evidence thresholds
+// Each pair is [value that means dieback (vote −1), value that means clear-cut (vote +1)],
+// linear in between. Starting values from the spectral physics; check them with
+// scripts/eval_disturbance_type.py (zone A, where logging is not allowed, should come
+// out almost all dieback/windthrow).
+// -----------------------------------------------------------------------------
+var TYPE = {
+  red:    [0.010, 0.040],   // ΔRed reflectance: bare soil / slash brighten B4 by several %
+  moist:  [0.12,  0.02],    // ΔNDVI − ΔNDMI: dieback dries first (≈ +0.1…0.2), a cut ≈ 0
+  abrupt: [0.45,  0.85],    // z_first / z_min: a cut reaches full depth in the first scene
+  wRed: 1, wMoist: 1, wAbrupt: 1
+};
+function ramp(img, a, b) {
+  return img.subtract(a).divide(b - a).multiply(2).subtract(1).clamp(-1, 1);
+}
+
+// -----------------------------------------------------------------------------
 // 5. Detection for one year → alert image + per-pixel attributes
 // -----------------------------------------------------------------------------
 function detectYear(year) {
@@ -121,10 +156,10 @@ function detectYear(year) {
   var archiveEnd    = year + '-01-01';
   var refDate       = ee.Date(archiveStart);
 
-  var archive = s2(archiveStart, archiveEnd).map(addNBR);
+  var archive = s2(archiveStart, archiveEnd).map(addIdx).select('NBR');
   var detection = s2(year + '-01-01', (year + 1) + '-01-01')
     .filter(ee.Filter.calendarRange(CONFIG.seasonStart, CONFIG.seasonEnd, 'month'))
-    .map(addNBR);
+    .map(addIdx);
 
   // fit
   var fit = archive.map(function(img) {
@@ -148,10 +183,16 @@ function detectYear(year) {
   var detectStartMs = ee.Date(year + '-01-01').millis();
   var residZ = detection.map(function(img) {
     var z = residual(img).divide(rmse).rename('z');
-    var day = ee.Image.constant(
-      img.date().millis().subtract(detectStartMs).divide(86400000)
-    ).toFloat().rename('day').updateMask(z.lt(CONFIG.zThreshResidual));
-    return z.addBands(day).set('system:time_start', img.get('system:time_start'));
+    var flag = z.lt(CONFIG.zThreshResidual);
+    var dayN = img.date().millis().subtract(detectStartMs).divide(86400000);
+    var day = ee.Image.constant(dayN).toFloat().rename('day').updateMask(flag);
+    // q: highest for the EARLIEST flagged scene → qualityMosaic gives the first alert
+    var q = ee.Image.constant(ee.Number(dayN).multiply(-1)).toFloat()
+      .updateMask(flag).unmask(-9999).rename('q');
+    // spectrum of the scenes that are flagged = the disturbed state
+    var spec = img.select(['NDVI', 'NDMI', 'RED']).updateMask(flag);
+    return z.addBands(day).addBands(q).addBands(spec)
+      .set('system:time_start', img.get('system:time_start'));
   });
 
   var z = residZ.select('z');
@@ -159,24 +200,49 @@ function detectYear(year) {
     .sum().rename('scenes');
   var zMin     = z.min().rename('z_min');
   var firstDay = residZ.select('day').min().rename('first_day');
+  var zFirst   = residZ.qualityMosaic('q').select('z');
 
-  // filters: persistence → forest → not already degrading (negative trend)
+  // ---- 5b. disturbance type evidence (per pixel) ----------------------------
+  var pre  = preSummer(year);
+  var post = residZ.select(['NDVI', 'NDMI', 'RED']).median();
+  var dRed    = post.select('RED').subtract(pre.select('RED')).rename('d_red');
+  var dNDVI   = post.select('NDVI').subtract(pre.select('NDVI'));
+  var dNDMI   = post.select('NDMI').subtract(pre.select('NDMI'));
+  var moist   = dNDVI.subtract(dNDMI).rename('moist');      // > 0: dries before it browns
+  var abrupt  = zFirst.divide(zMin).clamp(0, 1).rename('abrupt');
+  var vRed    = ramp(dRed,   TYPE.red[0],    TYPE.red[1]);
+  var vMoist  = ramp(moist,  TYPE.moist[0],  TYPE.moist[1]);
+  var vAbrupt = ramp(abrupt, TYPE.abrupt[0], TYPE.abrupt[1]);
+  // weighted mean of the votes that exist for this pixel
+  var votes = ee.ImageCollection([
+    vRed.multiply(TYPE.wRed).rename('v').addBands(ee.Image(TYPE.wRed).updateMask(vRed.mask()).rename('w')),
+    vMoist.multiply(TYPE.wMoist).rename('v').addBands(ee.Image(TYPE.wMoist).updateMask(vMoist.mask()).rename('w')),
+    vAbrupt.multiply(TYPE.wAbrupt).rename('v').addBands(ee.Image(TYPE.wAbrupt).updateMask(vAbrupt.mask()).rename('w'))
+  ]).sum();
+  var s2Score = votes.select('v').divide(votes.select('w')).rename('s2_score');
+
+  // filters: persistence → forest → not already degrading (negative trend).
+  // A declining pixel is still allowed through when it now looks like a cut
+  // (salvage logging of a stand that was dying for years).
   var degrading = coef.select('t').divide(rmse).lt(-0.5);
   var alert = alertCount.gte(CONFIG.minScenes)
     .updateMask(forestMask(year))
-    .updateMask(degrading.not())
+    .updateMask(degrading.not().or(s2Score.gt(0).unmask(0)))
     .selfMask();
 
   return {
     alert: alert.rename('alert'),
-    attrs: zMin.addBands(alertCount).addBands(firstDay),
+    attrs: zMin.addBands(alertCount).addBands(firstDay)
+      .addBands(s2Score).addBands(s2Score.gt(0).rename('cc_px'))
+      .addBands(dRed).addBands(moist).addBands(abrupt),
+    s2Score: s2Score,
     nImages: detection.size(),
     nArchive: archive.size()
   };
 }
 
 // -----------------------------------------------------------------------------
-// CLEAR-CUT CHECK — Sentinel-1 VH backscatter (radar sees structure, not colour)
+// RADAR EVIDENCE — Sentinel-1 VH backscatter (radar sees structure, not colour)
 // A clear-cut removes the canopy volume → VH drops by several dB.
 // Bark-beetle dieback leaves stems and branches standing → VH changes little.
 // For every polygon: ΔVH = median(after) − median(before), same months, compared
@@ -186,7 +252,7 @@ function detectYear(year) {
 var S1 = {
   months:      [6, 9],    // compare June–September of the year before vs the year after
   ringM:       100,       // width of the reference ring around each polygon (m)
-  vhThreshold: -1.5,      // dvh_rel ≤ threshold (dB) → clearcut = 1  (tune with clearcut_filter_eval.js)
+  // dvh_rel is turned into a vote in scripts/build_site_data.py (≈ −1.5 dB = neutral)
   minScenes:   3          // per orbit and period
 };
 
@@ -231,8 +297,6 @@ function addS1(fc, year) {
       dvh_poly: inPoly,
       dvh_ring: inRing,
       dvh_rel: rel,
-      clearcut: ee.Algorithms.If(ee.Algorithms.IsEqual(rel, null), null,
-        ee.Number(rel).lte(S1.vhThreshold).int()),
       s1_post_year: dvh.get('post_year')
     });
   });
@@ -241,34 +305,39 @@ function addS1(fc, year) {
 // -----------------------------------------------------------------------------
 // 6. Loop over years: optional prior-alert exclusion, patch filter, vectorise
 // -----------------------------------------------------------------------------
-var priorAlerts = ee.Image(0).selfMask(); // empty
-var previewAlert = null;
+var priorCut  = ee.Image(0);   // pixels already reported as clear-cut-like
+var priorDie  = ee.Image(0);   // pixels already reported as dieback-like
+var previewAlert = null, previewScore = null;
 
 YEARS.forEach(function(year) {
   var res = detectYear(year);
   var alert = res.alert;
+  var ccPx = res.s2Score.gt(0).unmask(0);
 
   if (CONFIG.excludePriorAlerts) {
-    alert = alert.updateMask(priorAlerts.unmask(0).not());
+    // a cut is not reported twice; a dead stand is reported again only when it is cut
+    alert = alert.updateMask(priorCut.not())
+                 .updateMask(priorDie.not().or(ccPx));
   }
 
   var patchPx = alert.connectedPixelCount({maxSize: 1024, eightConnected: true});
   alert = alert.updateMask(patchPx.gte(CONFIG.minPatchPx)).clip(aoi);
 
-  priorAlerts = priorAlerts.unmask(0).or(alert.unmask(0)).selfMask();
-  if (year === PREVIEW_YEAR) { previewAlert = alert; }
+  var hit = alert.unmask(0);
+  var priorDieHere = priorDie.and(hit).rename('prior_dieback');
+  priorCut = priorCut.or(hit.and(ccPx));
+  priorDie = priorDie.or(hit.and(ccPx.not())).and(priorCut.not());
+  if (year === PREVIEW_YEAR) { previewAlert = alert; previewScore = res.s2Score.updateMask(alert); }
 
-  var reducer = ee.Reducer.mean().forEach(['z_mean'])
-    .combine(ee.Reducer.min().forEach(['z_min']), '', false)
-    .combine(ee.Reducer.mean().forEach(['scenes_mean']), '', false)
-    .combine(ee.Reducer.min().forEach(['first_day']), '', false);
+  var MEANS = ['z_mean', 'scenes_mean', 's2_score', 'cc_frac', 'd_red', 'moist', 'abrupt', 'prior_dieback'];
+  var reducer = ee.Reducer.mean().forEach(MEANS)
+    .combine(ee.Reducer.min().forEach(['z_min', 'first_day']), '', false);
 
-  var attrs = res.attrs; // z_min, scenes, first_day
+  var attrs = res.attrs;
   var vectors = alert.toInt()
-    .addBands(attrs.select('z_min'))   // → z_mean
-    .addBands(attrs.select('z_min'))   // → z_min
-    .addBands(attrs.select('scenes'))  // → scenes_mean
-    .addBands(attrs.select('first_day'))
+    .addBands(attrs.select(['z_min', 'scenes', 's2_score', 'cc_px', 'd_red', 'moist', 'abrupt']))
+    .addBands(priorDieHere)
+    .addBands(attrs.select(['z_min', 'first_day'], ['z_min_', 'first_day']))
     .reduceToVectors({
       reducer: reducer,
       geometry: aoi,
@@ -308,7 +377,9 @@ Map.setOptions('SATELLITE');
 Map.addLayer(ee.Image().paint(ee.FeatureCollection([ee.Feature(aoi)]), 0, 2),
   {palette: ['00ffff']}, 'Šumava NP');
 if (previewAlert) {
-  Map.addLayer(previewAlert, {palette: ['ff5500']}, 'Disturbance ' + PREVIEW_YEAR);
+  Map.addLayer(previewAlert, {palette: ['ff5500']}, 'Disturbance ' + PREVIEW_YEAR, false);
+  Map.addLayer(previewScore, {min: -1, max: 1, palette: ['c46b2c', 'f0e6d8', 'ff3d8b']},
+    'Type ' + PREVIEW_YEAR + ' (brown = dry wood, pink = clear-cut)');
   print('Alert area ' + PREVIEW_YEAR + ' (ha):', ee.Number(
     previewAlert.multiply(ee.Image.pixelArea()).reduceRegion({
       reducer: ee.Reducer.sum(), geometry: aoi, scale: 20,

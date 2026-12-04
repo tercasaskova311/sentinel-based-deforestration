@@ -8,21 +8,30 @@ This repository contains an end-to-end analytical pipeline to detect and classif
 
 The map uses only the non-ML part of the project (harmonic regression on Sentinel-2 NBR). To regenerate it for all years:
 
-1. **Earth Engine** – open `models/harmonic_regression/model_multiyear.js` in the [Code Editor](https://code.earthengine.google.com), press *Run*, then run every `sumava_disturbance_YYYY` task in the *Tasks* tab. Each task writes a vectorised GeoJSON (one polygon per alert patch, with `z_min`, `z_mean`, `scenes_mean`, `first_day`) to Google Drive → `GEE_Sumava/`.
+1. **Earth Engine** – open `models/harmonic_regression/model_multiyear.js` in the [Code Editor](https://code.earthengine.google.com), press *Run*, then run every `sumava_disturbance_YYYY` task in the *Tasks* tab. Each task writes a vectorised GeoJSON (one polygon per alert patch, with `z_min`, `z_mean`, `scenes_mean`, `first_day` and the clear-cut / dry-wood evidence) to Google Drive → `GEE_Sumava/`.
 2. **Copy** the downloaded files to `data/gee_exports/`.
 3. **Build the web data**: `python scripts/build_site_data.py` – cleans and smooths polygons, clips to the park, splits area by zone, transfers the 2024 tp/fp validation labels and writes `docs/data/`.
 4. **Publish**: commit `docs/` and enable *Settings → Pages → Deploy from branch → `main` / `/docs`*.
 
 **Imagery for checking by eye.** `models/harmonic_regression/export_imagery.js` exports a late-summer Sentinel-2 composite per year (Cloud Score+ masked) in true colour and false colour (SWIR2-NIR-Red, where fresh clear-cuts are magenta). Put the GeoTIFFs in `data/imagery/` and run `python scripts/make_imagery_tiles.py`; each year becomes one PMTiles file in `docs/imagery/` (≈2–5 MB). On the map: switch polygons off (P), outline only (O), pick a year as background, or swipe-compare two years (C).
 
-**Clear-cuts vs dieback (Sentinel-1).** With `clearcutCheck: true`, every polygon gets `dvh_rel`: the change in VH radar backscatter (summer of the year before vs. summer after), minus the same change in a 100 m forest ring around it. A clear-cut removes canopy volume and VH drops; beetle-killed spruce left standing keeps most of its structure. Polygons with `dvh_rel ≤ −1.5 dB` get `clearcut = 1`. Calibrate the threshold first: upload `results/labeled_alerts_24.geojson` as an asset, run `clearcut_filter_eval.js`, then `python scripts/eval_clearcut_filter.py` for precision/recall per threshold and NP zone (zone A, where logging is not allowed, serves as a negative control).
+**Clear-cuts vs dry wood.** Every patch is classified as `clearcut`, `dieback` (dry standing wood, mostly bark beetle) or `mixed`, and the map colours, filters and counts them separately. Four independent evidence lines each vote between −1 (dry wood) and +1 (clear-cut):
+
+| Evidence | Where | Why it separates the two |
+|----------|-------|--------------------------|
+| `d_red`: rise in red reflectance | S2, per pixel | bare soil and slash are bright; standing dead crowns still cast shadow |
+| `moist`: ΔNDVI − ΔNDMI | S2, per pixel | beetle-killed spruce dries out (NDMI) before it browns (NDVI); a cut loses both at once |
+| `abrupt`: z of first alert / deepest z | S2, per pixel | a cut is complete in the first scene; dieback deepens over the season |
+| `dvh_rel`: VH change vs. 100 m forest ring | S1, per polygon | a cut removes canopy volume and VH drops; dead standing trees keep their structure |
+
+`model_multiyear.js` exports the evidence (`s2_score` = mean pixel vote, `cc_frac` = share of cut-like pixels, the raw values, `dvh_rel`, `prior_dieback`). `build_site_data.py` combines the S2 and S1 votes into `type_score` and `type` (settings in `TYPE_CFG`, so thresholds can be changed without re-running Earth Engine; the pixel thresholds are in `TYPE` in the GEE script). A stand reported as dry wood in an earlier year is reported again when it is cut, flagged `salvage = 1`. Check the split with `python scripts/eval_disturbance_type.py [labels.geojson]`: zone A (no logging) should come out almost entirely as dry wood, and an optional file with a `type_label` column gives a confusion table. The thresholds are physically motivated starting values and should be calibrated this way.
 
 Changes compared to `model.js`, so years are comparable: a rolling 3-year archive before each detection year, a year-specific forest mask (WorldCover + NDVI of the previous summer), and pixels already alerted in an earlier year are not reported again.
 
 | File | Content |
 |------|---------|
 | `docs/index.html`, `docs/app.js` | MapLibre GL web map (no build step) |
-| `docs/data/disturbance_YYYY.geojson` | Polygons per year: `id`, `area_ha`, `zone`, `ha_A…ha_D`, `first_alert`, `z_min`, `scenes_mean`, `validation` |
+| `docs/data/disturbance_YYYY.geojson` | Polygons per year: `id`, `area_ha`, `zone`, `ha_A…ha_D`, `first_alert`, `z_min`, `scenes_mean`, `type`, `type_score`, `s2_score`, `s1_vote`, evidence values, `salvage`, `validation` |
 | `docs/data/zones.geojson` | NP zoning A–D (AOPK ČR, 2023), simplified |
 | `docs/data/summary.json` | Per-year and per-zone totals shown in the side panel |
 
