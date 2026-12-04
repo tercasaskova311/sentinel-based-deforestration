@@ -438,8 +438,6 @@
     const notes = [];
     if (sel.some(f => f.properties.source === 'harmonic_2024_legacy'))
       notes.push('2024 comes from the original single-year run.');
-    if (!hasTypes)
-      notes.push('Not yet split into clear-cuts and dry wood: re-run model_multiyear.js and build_site_data.py.');
     $('stats-note').textContent = notes.join(' ');
   }
 
@@ -511,6 +509,11 @@
       zoomTo(f); openPopup(f, centroid(f));
     });
   }
+
+  // the year picker and chart only make sense once more than one year has been exported
+  $('year-section').hidden = years.length < 2;
+  $('method-line').textContent = 'Detected with a harmonic-regression model of the Sentinel-2 time series ' +
+    `(no machine learning). Results for ${years.length > 1 ? `${years[0]}–${years.at(-1)}` : years[0]}.`;
 
   function renderPanel() {
     const sel = selectedFeatures();

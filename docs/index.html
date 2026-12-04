@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Šumava Forest Disturbance</title>
-<meta name="description" content="Interactive map of forest disturbance in Šumava National Park from Sentinel-2 and Sentinel-1, split into clear-cuts and dry standing wood (bark-beetle dieback), by year and NP zone.">
+<meta name="description" content="Interactive map of forest disturbance in Šumava National Park detected from Sentinel-2, by year and park zone, with before / after imagery.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Source+Sans+3:wght@400;500;600&display=swap" rel="stylesheet">
 <link href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" rel="stylesheet">
@@ -35,6 +35,8 @@ section{border-top:1px solid var(--rule);padding:20px 0 22px}
 header{padding-bottom:24px}
 h2{font:600 13px/1 var(--sans);color:var(--ink);margin:0 0 14px}
 .note{font-size:13px;color:var(--ink-3);margin:10px 0 0;line-height:1.45}
+.method-line{margin-top:12px}
+section[hidden]{display:none}
 
 /* year tabs */
 .years{display:flex;flex-wrap:wrap;gap:2px 16px;align-items:baseline}
@@ -177,13 +179,12 @@ body.compare #hint{display:none}
 <body>
 <aside>
   <header>
-    <h1>Forest loss in Šumava National Park</h1>
-    <p class="lede">Patches of forest lost each year, from Sentinel-2 and Sentinel-1, separated into
-      <span class="k"><i style="background:#b03a5b"></i>clear-cuts</span> and
-      <span class="k"><i style="background:#b8862f"></i>dry standing wood</span> left by bark beetle.</p>
+    <h1>Forest disturbance in Šumava National Park</h1>
+    <p class="lede">Patches of forest disturbance detected each year from the Sentinel-2 time series, shown over the park's management zones.</p>
+    <p class="note method-line" id="method-line">Detected with a harmonic-regression model of the Sentinel-2 time series (no machine learning).</p>
   </header>
 
-  <section>
+  <section id="year-section">
     <h2 class="row">Year <span id="play-slot"></span></h2>
     <div class="years" id="years"></div>
     <div class="chart" id="chart"></div>
@@ -208,7 +209,7 @@ body.compare #hint{display:none}
   <section>
     <h2>By park zone</h2>
     <div id="zones"></div>
-    <p class="note">Logging is not allowed in zone A, so loss there should be almost all dry wood or windthrow.</p>
+    <p class="note">Logging is not allowed in zone A, so disturbance there is natural (bark beetle, wind).</p>
   </section>
 
   <section>
@@ -230,8 +231,7 @@ body.compare #hint{display:none}
     <details class="method">
       <summary>How it works</summary>
       <p>For every year a harmonic regression (trend plus annual and semi-annual terms) is fitted to the Sentinel-2 NBR of the three preceding years. Scenes from April to November whose residual falls below −2.5 σ are flagged; a pixel becomes an alert when flagged at least twice, lies in core forest (ESA WorldCover and NDVI&nbsp;&gt;&nbsp;0.5) and was not already declining.</p>
-      <p>Alerts are grouped into patches of at least 0.3 ha and split by park zone. Pixels alerted in an earlier year are not reported again, except a dry stand that is later cut (salvage logging).</p>
-      <p>Each patch is then scored between dry wood and clear-cut on four signals: how much brighter it became (bare soil versus shaded dead crowns), whether it dried out before browning, how abrupt the loss was, and the Sentinel-1 radar change, since a cut removes the canopy and dead trees keep it. Patches with mixed evidence are shown as such.</p>
+      <p>Alerts are grouped into patches of at least 0.3 ha and split by park zone. Pixels alerted in an earlier year are not reported again.</p>
       <p><a href="https://github.com/tercasaskova311/sentinel-2-based-prediction">Code on GitHub</a></p>
     </details>
   </section>
