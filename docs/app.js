@@ -1,18 +1,18 @@
 /* Šumava forest disturbance — interactive map (MapLibre GL) */
 (async function () {
   const PLANNED_YEARS = [2020, 2021, 2022, 2023, 2024, 2025];
-  const ZONE_COLORS = { A: '#2f9e7d', B: '#8cc084', C: '#e3b84f', D: '#a993d6' };
-  const YEAR_COLORS = ['#fde68a', '#fdba74', '#fb923c', '#f97316', '#ea580c', '#c2410c', '#9a3412'];
-  const ACCENT = '#ff5a1f';
+  const ZONE_COLORS = { A: '#4f7f68', B: '#93aa82', C: '#c4a462', D: '#9289ae' };
+  const YEAR_COLORS = ['#e7cdb0', '#d9ad8a', '#c98c68', '#b46c4c', '#985034', '#773a24', '#552717'];
+  const ACCENT = '#a84a32';
   // disturbance type (see TYPE_CFG in scripts/build_site_data.py)
   const TYPE_INFO = {
-    clearcut:     { name: 'Clear-cut', color: '#ff3d8b',
+    clearcut:     { name: 'Clear-cut', color: '#b03a5b',
                     desc: 'Canopy removed: bare soil and slash are bright, the change is abrupt and radar backscatter drops.' },
-    dieback:      { name: 'Dry wood (dieback)', color: '#c97b2e',
+    dieback:      { name: 'Dry standing wood', color: '#b8862f',
                     desc: 'Dead trees still standing: the stand dries out before it browns, loss deepens gradually and the radar still sees the canopy.' },
-    mixed:        { name: 'Mixed / unclear', color: '#7fb2d6',
+    mixed:        { name: 'Mixed or unclear', color: '#6d8ca3',
                     desc: 'Evidence points both ways, often a dying stand that is partly cut.' },
-    unclassified: { name: 'Not classified', color: '#9aa39e',
+    unclassified: { name: 'Not classified', color: '#9a978f',
                     desc: 'No Sentinel-2 / Sentinel-1 type evidence for this patch.' }
   };
   const TYPE_KEYS = Object.keys(TYPE_INFO);
@@ -51,7 +51,7 @@
     labels: true, zoneFill: true, validated: false,
     types: new Set(TYPE_KEYS),
     colorBy: hasTypes ? 'type' : 'year',   // 'type' | 'year'
-    bg: 'esri',            // 'esri' | 'map' | <year> (Sentinel-2 composite)
+    bg: 'map',             // 'esri' | 'map' | <year> (Sentinel-2 composite)
     color: 'true',         // Sentinel-2 rendering: 'true' | 'false'
     polygons: true, outline: false,
     compare: false, left: null, right: null, swipe: 0.5
@@ -70,7 +70,7 @@
   // second map for swipe-compare (imagery + outlines only), camera-synced with the main map
   const map2 = new maplibregl.Map({
     container: 'map2', attributionControl: false, maxZoom: 17.5,
-    style: { version: 8, sources: {}, layers: [{ id: 'bg', type: 'background', paint: { 'background-color': '#0f1714' } }] },
+    style: { version: 8, sources: {}, layers: [{ id: 'bg', type: 'background', paint: { 'background-color': '#f1efe9' } }] },
     center: [13.55, 48.98], zoom: 9.6
   });
   (function syncMaps(a, b) {
@@ -114,14 +114,14 @@
     map.addSource('dist', { type: 'geojson', data: dist, promoteId: 'id' });
 
     const zoneColor = ['match', ['get', 'zone'], 'A', ZONE_COLORS.A, 'B', ZONE_COLORS.B, 'C', ZONE_COLORS.C, ZONE_COLORS.D];
-    map.addLayer({ id: 'zones-fill', type: 'fill', source: 'zones', paint: { 'fill-color': zoneColor, 'fill-opacity': 0.16 } });
+    map.addLayer({ id: 'zones-fill', type: 'fill', source: 'zones', paint: { 'fill-color': zoneColor, 'fill-opacity': 0.12 } });
     map.addLayer({ id: 'zones-line', type: 'line', source: 'zones',
-      paint: { 'line-color': zoneColor, 'line-width': ['interpolate', ['linear'], ['zoom'], 9, 1, 14, 2.2], 'line-opacity': 0.9 } });
+      paint: { 'line-color': zoneColor, 'line-width': ['interpolate', ['linear'], ['zoom'], 9, 0.8, 14, 1.6], 'line-opacity': 0.8 } });
 
     map.addLayer({ id: 'dist-fill', type: 'fill', source: 'dist',
       paint: { 'fill-color': ACCENT, 'fill-opacity': ['case', ['boolean', ['feature-state', 'hover'], false], 0.85, 0.62] } });
     map.addLayer({ id: 'dist-line', type: 'line', source: 'dist',
-      paint: { 'line-color': '#fff4ec', 'line-width': ['interpolate', ['linear'], ['zoom'], 10, 0.3, 14, 1.2], 'line-opacity': 0.85 } });
+      paint: { 'line-color': '#ffffff', 'line-width': ['interpolate', ['linear'], ['zoom'], 10, 0.3, 14, 1], 'line-opacity': 0.7 } });
     map.addLayer({ id: 'dist-hover', type: 'line', source: 'dist',
       paint: { 'line-color': '#ffffff', 'line-width': ['case', ['boolean', ['feature-state', 'hover'], false], 2.6, 0] } });
 
@@ -129,20 +129,20 @@
     // Use a font the basemap style really ships (prefer a bold face).
     const styleFonts = map.getStyle().layers.map(l => l.layout && l.layout['text-font'])
       .filter(f => Array.isArray(f) && typeof f[0] === 'string').map(f => f[0]);
-    const font = [styleFonts.find(f => /bold/i.test(f)) || styleFonts[0] || 'Noto Sans Bold'];
+    const font = [styleFonts.find(f => /regular/i.test(f)) || styleFonts[0] || 'Noto Sans Regular'];
+    const fontIt = [styleFonts.find(f => /italic/i.test(f)) || font[0]];
     map.addSource('dist-labels', { type: 'geojson', data: {
       type: 'FeatureCollection',
       features: features.map(f => ({ type: 'Feature', properties: f.properties,
         geometry: { type: 'Point', coordinates: [f.properties.lx, f.properties.ly] } }))
     } });
 
-    const labelPaint = { 'text-color': '#ffffff', 'text-halo-color': 'rgba(26,13,6,.85)', 'text-halo-width': 1.4 };
+    const labelPaint = { 'text-color': '#22211f', 'text-halo-color': 'rgba(250,249,246,.9)', 'text-halo-width': 1.2 };
     map.addLayer({ id: 'zone-label', type: 'symbol', source: 'zone-labels', maxzoom: 13,
-      layout: { 'text-field': ['get', 'label'], 'text-font': font, 'text-size': 13,
-        'text-letter-spacing': 0.08, 'text-transform': 'uppercase', 'text-allow-overlap': false },
-      paint: { 'text-color': zoneColor, 'text-halo-color': 'rgba(10,18,15,.9)', 'text-halo-width': 1.6 } });
+      layout: { 'text-field': ['get', 'label'], 'text-font': fontIt, 'text-size': 12, 'text-allow-overlap': false },
+      paint: { 'text-color': '#5c5a55', 'text-halo-color': 'rgba(250,249,246,.85)', 'text-halo-width': 1.2 } });
     map.addLayer({ id: 'dist-label-big', type: 'symbol', source: 'dist-labels', minzoom: 11.5, maxzoom: 13.5,
-      layout: { 'text-field': ['get', 'label_text'], 'text-font': font, 'text-size': 11,
+      layout: { 'text-field': ['get', 'label_text'], 'text-font': font, 'text-size': 11.5,
         'symbol-sort-key': ['-', ['get', 'area_ha']] },
       paint: labelPaint });
     map.addLayer({ id: 'dist-label', type: 'symbol', source: 'dist-labels', minzoom: 13.5,
@@ -233,7 +233,13 @@
     const key = `${leftImg}|${state.color}`;
     if (key !== shownImg) { setImagery(map, leftImg, baseLabel || 'zones-fill'); shownImg = key; }
     const sat = leftImg !== 'map';
-    map.setPaintProperty('zones-fill', 'fill-opacity', sat ? 0.16 : 0.22);
+    map.setPaintProperty('zones-fill', 'fill-opacity', sat ? 0.08 : 0.12);
+    ['dist-label', 'dist-label-big'].forEach(l => {
+      map.setPaintProperty(l, 'text-color', sat ? '#ffffff' : '#22211f');
+      map.setPaintProperty(l, 'text-halo-color', sat ? 'rgba(20,20,18,.7)' : 'rgba(250,249,246,.9)');
+    });
+    map.setPaintProperty('zone-label', 'text-color', sat ? '#f1efe9' : '#5c5a55');
+    map.setPaintProperty('zone-label', 'text-halo-color', sat ? 'rgba(20,20,18,.7)' : 'rgba(250,249,246,.85)');
 
     // polygons: on/off, filled or outline only (outline is forced while comparing)
     const outline = state.outline || state.compare;
@@ -242,11 +248,11 @@
     if (!state.polygons) ['dist-label', 'dist-label-big'].forEach(l => map.setLayoutProperty(l, 'visibility', 'none'));
     map.setPaintProperty('dist-fill', 'fill-opacity', outline
       ? ['case', ['boolean', ['feature-state', 'hover'], false], 0.25, 0]
-      : ['case', ['boolean', ['feature-state', 'hover'], false], 0.85, 0.62]);
-    map.setPaintProperty('dist-line', 'line-color', outline ? fillColor : (sat ? '#fff4ec' : '#3b2a1e'));
+      : ['case', ['boolean', ['feature-state', 'hover'], false], 0.9, 0.72]);
+    map.setPaintProperty('dist-line', 'line-color', outline ? fillColor : '#ffffff');
     map.setPaintProperty('dist-line', 'line-width', outline
-      ? ['interpolate', ['linear'], ['zoom'], 10, 1, 14, 2.2]
-      : ['interpolate', ['linear'], ['zoom'], 10, 0.3, 14, 1.2]);
+      ? ['interpolate', ['linear'], ['zoom'], 10, 1, 14, 2]
+      : ['interpolate', ['linear'], ['zoom'], 10, 0.3, 14, 1]);
 
     applyCompare();
     renderPanel();
@@ -274,7 +280,7 @@
       const b = document.createElement('button');
       b.textContent = label;
       b.setAttribute('aria-pressed', String(state.year === value));
-      if (!enabled) { b.disabled = true; b.style.opacity = .35; b.style.cursor = 'not-allowed'; b.title = 'Not exported yet'; }
+      if (!enabled) { b.disabled = true; b.title = 'Not exported yet'; }
       else b.onclick = () => { stopPlay(); state.year = value; applyState(); };
       el.appendChild(b);
     };
@@ -283,10 +289,10 @@
       mk('All', 'all', true);
       const p = document.createElement('button');
       p.className = 'play'; p.title = 'Play through years'; p.setAttribute('aria-label', 'Play through years');
-      p.textContent = playing ? '❚❚' : '▶';
+      p.textContent = playing ? 'Pause' : 'Play';
       p.setAttribute('aria-pressed', 'false');
       p.onclick = () => (playing ? stopPlay() : startPlay());
-      el.appendChild(p);
+      $('play-slot').replaceChildren(p);
     }
   }
 
@@ -303,7 +309,7 @@
   const zoneHa = p => ['A', 'B', 'C', 'D'].filter(z => state.zones.has(z)).reduce((a, z) => a + (p[`ha_${z}`] || 0), 0);
 
   function renderChart() {
-    const W = 356, H = 120, padB = 18, padT = 14;
+    const W = 320, H = 110, padB = 18, padT = 14;
     const bw = W / allYears.length;
     // stacks: by type when the patches are classified, otherwise by zone
     const byType = hasTypes;
@@ -321,29 +327,29 @@
     let svg = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Detected disturbance area per year, stacked by ${byType ? 'type' : 'zone'}">`;
     allYears.forEach((y, i) => {
       const s = byYear[y];
-      const x = i * bw + bw * 0.18, w = bw * 0.64;
+      const x = i * bw + bw * 0.3, w = bw * 0.4;
       const active = state.year === y || state.year === 'all';
       if (!s) {
-        svg += `<rect x="${x}" y="${H - padB - 2}" width="${w}" height="2" fill="#2a3a33"/>`;
+        svg += `<rect x="${x}" y="${H - padB - 1}" width="${w}" height="1" fill="#e2dfd7"/>`;
       } else {
         let yTop = H - padB;
         keys.forEach(k => {
           const v = s.parts[k] || 0;
           const h = (v / max) * (H - padB - padT);
           yTop -= h;
-          svg += `<rect class="bar" data-y="${y}" x="${x}" y="${yTop}" width="${w}" height="${h}" fill="${colorOf(k)}" opacity="${active ? 1 : .35}"><title>${y} · ${nameOf(k)}: ${fmt(v)} ha</title></rect>`;
+          svg += `<rect class="bar" data-y="${y}" x="${x}" y="${yTop}" width="${w}" height="${h}" fill="${colorOf(k)}" opacity="${active ? 1 : .3}"><title>${y} · ${nameOf(k)}: ${fmt(v)} ha</title></rect>`;
         });
         svg += `<text x="${x + w / 2}" y="${yTop - 4}" text-anchor="middle">${fmt(s.total)}</text>`;
       }
-      svg += `<text x="${x + w / 2}" y="${H - 4}" text-anchor="middle" ${state.year === y ? 'style="fill:#e8efe9;font-weight:600"' : ''}>${y}</text>`;
+      svg += `<text x="${x + w / 2}" y="${H - 4}" text-anchor="middle" ${state.year === y ? 'style="fill:#22211f;font-weight:600"' : ''}>${y}</text>`;
     });
     svg += '</svg>';
     const yearLegend = state.colorBy === 'year' && state.year === 'all';
     const legend = yearLegend
       ? `<div class="legend" style="margin-top:8px">${years.map(y => `<span><i style="background:${yearColor(y)}"></i>${y}</span>`).join('')}</div>`
       : '';
-    $('chart').innerHTML = svg + `<p class="note">Hectares detected per year, stacked by ${byType ? 'type' : 'zone'}.` +
-      (yearLegend ? ' On the map, polygons are coloured by year:' : '') + '</p>' + legend;
+    $('chart').innerHTML = svg + `<p class="note">Hectares per year, by ${byType ? 'type' : 'zone'}.` +
+      (yearLegend ? ' Patches on the map are coloured by year:' : '') + '</p>' + legend;
     $('chart').querySelectorAll('.bar').forEach(b => b.onclick = () => { stopPlay(); state.year = +b.dataset.y; applyState(); });
     const cb = $('colorby');
     cb.style.display = hasTypes && years.length > 1 ? '' : 'none';
@@ -359,20 +365,20 @@
     const median = areas.length ? areas[Math.floor(areas.length / 2)] : 0;
     const tp = sel.filter(f => f.properties.validation === 'confirmed').length;
     const fp = sel.filter(f => f.properties.validation === 'false alarm').length;
-    $('stats-title').textContent = state.year === 'all' ? 'Detected disturbance, all years' : `Detected disturbance, ${state.year}`;
+    $('stats-title').textContent = state.year === 'all' ? 'All years' : `In ${state.year}`;
     const tiles = [
-      [`${fmt(total, total < 100 ? 1 : 0)} ha`, `${fmt(total / 100, 2)} km² of forest`],
-      [fmt(sel.length), 'polygons ≥ 0.3 ha'],
+      [`${fmt(total, total < 100 ? 1 : 0)} ha`, `forest lost (${fmt(total / 100, 1)} km²)`],
+      [fmt(sel.length), 'patches of 0.3 ha or more'],
       [`${fmt(areas.at(-1) || 0, 1)} ha`, 'largest patch'],
       [`${fmt(median, 2)} ha`, 'median patch']
     ];
-    if (tp + fp) tiles.push([`${Math.round(100 * tp / (tp + fp))} %`, `precision (${tp} of ${tp + fp} checked)`]);
+    if (tp + fp) tiles.push([`${Math.round(100 * tp / (tp + fp))} %`, `correct, of ${tp + fp} checked by eye`]);
     $('stats').innerHTML = tiles.map(([b, s]) => `<div class="stat"><b>${b}</b><span>${s}</span></div>`).join('');
     const notes = [];
     if (sel.some(f => f.properties.source === 'harmonic_2024_legacy'))
-      notes.push('2024 comes from the original single-year run; patches were visually checked against imagery where labelled.');
+      notes.push('2024 comes from the original single-year run.');
     if (!hasTypes)
-      notes.push('These patches carry no clear-cut / dry-wood evidence yet. Re-run model_multiyear.js and build_site_data.py to split them by type.');
+      notes.push('Not yet split into clear-cuts and dry wood: re-run model_multiyear.js and build_site_data.py.');
     $('stats-note').textContent = notes.join(' ');
   }
 
@@ -393,7 +399,7 @@
       return `<label class="zone-row" style="--c:${info.color};opacity:${state.types.has(t) ? 1 : .45}" title="${info.desc}">
         <input type="checkbox" data-t="${t}" ${state.types.has(t) ? 'checked' : ''}>
         <div><div class="zn">${info.name}</div><div class="zd">${info.desc}</div></div>
-        <div class="zv">${fmt(ha[t] || 0, 1)} ha<br><span class="zd">${Math.round(100 * (ha[t] || 0) / total)} % · ${fmt(n[t] || 0)}</span></div></label>`;
+        <div class="zv">${fmt(ha[t] || 0, 1)} ha<br><span class="zd">${Math.round(100 * (ha[t] || 0) / total)} %</span></div></label>`;
     }).join('') + (salvage.length
       ? `<p class="note">${fmt(salvage.length)} clear-cuts (${fmt(salvage.reduce((a, f) => a + zoneHa(f.properties), 0), 1)} ha) fall on stands already reported as dry wood in an earlier year: salvage logging.</p>`
       : '');
@@ -421,8 +427,8 @@
         : `<i style="width:${(100 * byZone[z] / max).toFixed(1)}%"></i>`;
       return `<label class="zone-row" style="--c:${ZONE_COLORS[z]};opacity:${state.zones.has(z) ? 1 : .45}" title="${info.desc || ''}">
         <input type="checkbox" data-z="${z}" ${state.zones.has(z) ? 'checked' : ''}>
-        <div><div class="zn">Zone ${z} · ${info.name || ''}</div>
-          <div class="zd">${info.cz || ''} · ${fmt(info.area_km2 || 0)} km²</div>
+        <div><div class="zn">${z} · ${info.name || ''}</div>
+          <div class="zd">${fmt(info.area_km2 || 0)} km² · ${info.cz || ''}</div>
           <div class="zbar${hasTypes ? ' split' : ''}">${bar}</div></div>
         <div class="zv">${fmt(byZone[z], 1)} ha</div></label>`;
     }).join('');
@@ -437,7 +443,7 @@
     $('top').innerHTML = top.length ? top.map(f => {
       const p = f.properties;
       const dot = hasTypes ? `<i class="tdot" style="background:${TYPE_INFO[p.type].color}" title="${TYPE_INFO[p.type].name}"></i>` : '';
-      return `<li data-id="${p.id}"><span>${dot}${p.id}<span class="zchip" style="background:${ZONE_COLORS[p.zone]}">${p.zone}</span></span><span class="ha">${fmt(p.area_ha, 1)} ha</span></li>`;
+      return `<li data-id="${p.id}"><span>${dot}${p.id}<span class="zchip">zone ${p.zone}</span></span><span class="ha">${fmt(p.area_ha, 1)} ha</span></li>`;
     }).join('') : '<li class="empty">No polygons for this selection.</li>';
     $('top').querySelectorAll('li[data-id]').forEach(li => li.onclick = () => {
       const f = features.find(f => f.properties.id === li.dataset.id);
@@ -481,13 +487,12 @@
       .map(z => `${z} ${fmt(p[`ha_${z}`], 1)}`).join(' · ');
     const sign = (v, d) => (v > 0 ? '+' : '') + fmt(v, d);
     const rows = [
-      ['Area', `${fmt(p.area_ha, 2)} ha`],
       ['Zone', `${p.zone} · ${zone.name || ''}`],
       split.includes('·') ? ['Split (ha)', split] : null,
       p.first_alert ? ['First alert', p.first_alert] : null,
       p.scenes_mean != null ? ['Alert scenes', fmt(p.scenes_mean, 1)] : null,
       p.z_min != null ? ['Min residual z', fmt(p.z_min, 2)] : null,
-      ['Validation', badge]
+      ['Checked by eye', badge]
     ].filter(Boolean);
     let evidence = '';
     if (hasTypes && p.type !== 'unclassified') {
@@ -499,19 +504,17 @@
       ].filter(Boolean).join(' · ');
       evidence = `<div class="ev"><div class="ev-h"><span>dry wood</span><span>clear-cut</span></div>
         <dl>
-          <dt>Sentinel-2 optical</dt><dd>${voteBar(p.s2_score)}</dd>
-          <dt>Sentinel-1 radar</dt><dd>${voteBar(p.s1_vote)}</dd>
-          <dt><b>Combined</b></dt><dd>${voteBar(p.type_score)}</dd>
+          <dt>Optical (S2)</dt><dd>${voteBar(p.s2_score)}</dd>
+          <dt>Radar (S1)</dt><dd>${voteBar(p.s1_vote)}</dd>
+          <dt>Combined</dt><dd>${voteBar(p.type_score)}</dd>
         </dl>
         <p>${raw}${p.dvh_rel != null ? `${raw ? ' · ' : ''}ΔVH vs. ring ${sign(p.dvh_rel, 1)} dB` : ''}</p></div>`;
     }
-    const typeBadge = hasTypes
-      ? `<span class="badge" style="background:${info.color};color:#14100c">${info.name}${p.salvage === 1 ? ' · salvage' : ''}</span>`
-      : '';
-    const html = `<div class="pp"><h3>${p.id}</h3><div class="sub">${hasTypes ? typeBadge : 'Forest disturbance'} · ${p.year}</div>
+    const typeBadge = `<i style="background:${info.color}"></i>${info.name}${p.salvage === 1 ? ' (salvage)' : ''}`;
+    const html = `<div class="pp"><h3>${fmt(p.area_ha, 1)} ha · ${p.year}</h3><div class="sub">${hasTypes ? typeBadge : 'Forest disturbance'} · ${p.id}</div>
       ${evidence}<dl>${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl></div>`;
     popup?.remove();
-    popup = new maplibregl.Popup({ maxWidth: '320px', offset: 6 }).setLngLat(lngLat).setHTML(html).addTo(m);
+    popup = new maplibregl.Popup({ maxWidth: '320px', offset: 6, focusAfterOpen: false }).setLngLat(lngLat).setHTML(html).addTo(m);
   }
 
   // ---------------- interactions ----------------
@@ -538,34 +541,22 @@
   }
 
   // ---------------- imagery toolbar & compare ----------------
-  function imgChoices() {
-    return [['esri', 'Esri'], ...IMG_YEARS.map(y => [y, String(y)])];
-  }
-  function chip(label, pressed, enabled, onclick, title) {
-    const b = document.createElement('button');
-    b.textContent = label;
-    b.setAttribute('aria-pressed', String(pressed));
-    if (title) b.title = title;
-    if (!enabled) { b.disabled = true; b.title = 'Imagery not exported yet'; } else b.onclick = onclick;
-    return b;
+  // background dropdown: light map, Esri satellite, or a Sentinel-2 summer composite
+  function bgSelect(sel, current, withMap, onchange) {
+    const opts = [...(withMap ? [['map', 'Map']] : []), ['esri', 'Satellite'],
+      ...IMG_YEARS.map(y => [y, `Sentinel-2 ${y}`, !hasImg(state.color, y)])];
+    sel.innerHTML = opts.map(([v, l, off]) =>
+      `<option value="${v}" ${String(v) === String(current) ? 'selected' : ''} ${off ? 'disabled' : ''}>${l}</option>`).join('');
+    sel.onchange = () => { const v = sel.value; onchange(/^\d+$/.test(v) ? +v : v); };
   }
   function renderToolbar() {
-    const bgEl = $('tb-bg');
-    bgEl.querySelectorAll('button,.sep').forEach(n => n.remove());
-    bgEl.style.display = state.compare ? 'none' : '';
-    [['esri', 'Esri hi-res'], ['map', 'Map']].forEach(([v, l]) =>
-      bgEl.appendChild(chip(l, state.bg === v, true, () => { state.bg = v; applyState(); })));
-    const sep = document.createElement('span'); sep.className = 'sep'; bgEl.appendChild(sep);
-    IMG_YEARS.forEach(y => bgEl.appendChild(chip(String(y), state.bg === y, hasImg(state.color, y),
-      () => { state.bg = y; applyState(); }, `Sentinel-2 summer composite ${y}`)));
+    $('bg-select').style.display = state.compare ? 'none' : '';
+    bgSelect($('bg-select'), state.bg, true, v => { state.bg = v; applyState(); });
 
-    $('tb-color').querySelectorAll('button').forEach(b => {
-      b.setAttribute('aria-pressed', String(b.dataset.c === state.color));
-      b.disabled = imgYears(b.dataset.c).length === 0;
-      if (b.disabled) b.title = 'Not exported yet';
-    });
     const usesS2 = state.compare ? [state.left, state.right].some(v => typeof v === 'number') : typeof state.bg === 'number';
-    $('tb-color').style.opacity = usesS2 ? 1 : 0.55;
+    $('tb-color').style.display = usesS2 && imgYears('false').length ? '' : 'none';
+    $('b-false').checked = state.color === 'false';
+    $('tb-bg').style.display = state.compare && !usesS2 ? 'none' : '';
 
     $('b-poly').classList.toggle('on', state.polygons);
     $('b-poly').setAttribute('aria-pressed', String(state.polygons));
@@ -577,9 +568,9 @@
 
     ['left', 'right'].forEach(side => {
       const el = $(`tag-${side}`);
-      el.querySelectorAll('button').forEach(n => n.remove());
-      imgChoices().forEach(([v, l]) => el.appendChild(chip(l, state[side] === v,
-        v === 'esri' || hasImg(state.color, v), () => { state[side] = v; applyState(); })));
+      let sel = el.querySelector('select');
+      if (!sel) { sel = document.createElement('select'); sel.setAttribute('aria-label', `${side} image`); el.appendChild(sel); }
+      bgSelect(sel, state[side], false, v => { state[side] = v; applyState(); });
     });
   }
 
@@ -600,13 +591,13 @@
   $('b-poly').onclick = () => { state.polygons = !state.polygons; applyState(); };
   $('b-outline').onclick = () => { state.outline = !state.outline; applyState(); };
   $('b-compare').onclick = toggleCompare;
-  $('tb-color').querySelectorAll('button').forEach(b => b.onclick = () => {
-    state.color = b.dataset.c;
+  $('b-false').onchange = e => {
+    state.color = e.target.checked ? 'false' : 'true';
     // keep the chosen years only if they exist in the new rendering
     if (typeof state.bg === 'number' && !hasImg(state.color, state.bg)) state.bg = 'esri';
     ['left', 'right'].forEach(s => { if (typeof state[s] === 'number' && !hasImg(state.color, state[s])) state[s] = 'esri'; });
     applyState();
-  });
+  };
   document.addEventListener('keydown', e => {
     if (e.target.matches('input, textarea') || e.metaKey || e.ctrlKey || e.altKey) return;
     const k = e.key.toLowerCase();
